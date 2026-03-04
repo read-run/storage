@@ -1,0 +1,24 @@
+{
+  "name": "wms-capacity-management",
+  "version": "1.0.0",
+  "description": "库容数据管理系统",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:backend": "powershell -ExecutionPolicy Bypass -File backend-app/scripts/start-backend.ps1",
+    "build": "vite build",
+    "build:viewer": "vite build --mode viewer",
+    "package:viewer": "powershell -ExecutionPolicy Bypass -File scripts/package-viewer.ps1",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "vue": "^3.4.0",
+    "element-plus": "^2.5.0",
+    "axios": "^1.6.0",
+    "@element-plus/icons-vue": "^2.3.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.0.0",
+    "vite": "^5.0.0"
+  }
+}

@@ -14,7 +14,9 @@ class DatabaseSeeder extends Seeder
             CapacityRecordSeeder::class,
             WmsOverviewSeeder::class,
             FeishuConfigSeeder::class,
+            ArrivalFeishuConfigSeeder::class,
             WmsConfigSeeder::class,
+            ArrivalWmsConfigSeeder::class,
         ]);
     }
 }

@@ -32,6 +32,82 @@ const CAPACITY_ROWS = [
   { warehouseCode: 'shenzhen', productCode: 'SKU-4001', planQuantity: 1980, actualQuantity: 2050, planVolume: 34.85, actualVolume: 36.08 }
 ]
 
+const YESTERDAY = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+const TWO_DAYS_AGO = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString().slice(0, 10)
+
+const WUHAN_ARRIVAL_ROWS = [
+  {
+    id: 1,
+    sourceRecordId: 'arrival-1',
+    snapshotDate: YESTERDAY,
+    productCode: 'SKU-1001',
+    department: 'Food',
+    planQuantity: 1200,
+    planVolume: 26.8,
+    actualQuantity: 1180,
+    actualVolume: 26.1
+  },
+  {
+    id: 2,
+    sourceRecordId: 'arrival-2',
+    snapshotDate: YESTERDAY,
+    productCode: 'SKU-1002',
+    department: 'Food',
+    planQuantity: 800,
+    planVolume: 20.2,
+    actualQuantity: 0,
+    actualVolume: 0
+  },
+  {
+    id: 3,
+    sourceRecordId: 'arrival-3',
+    snapshotDate: YESTERDAY,
+    productCode: 'SKU-2001',
+    department: 'Beverage',
+    planQuantity: 420,
+    planVolume: 19.1,
+    actualQuantity: 460,
+    actualVolume: 20.7
+  },
+  {
+    id: 4,
+    sourceRecordId: 'arrival-4',
+    snapshotDate: TWO_DAYS_AGO,
+    productCode: 'SKU-3001',
+    department: 'Household',
+    planQuantity: 520,
+    planVolume: 14.4,
+    actualQuantity: 500,
+    actualVolume: 13.9
+  }
+]
+
+const ARRIVAL_ROWS_BY_WAREHOUSE = {
+  wuhan: WUHAN_ARRIVAL_ROWS,
+  huanggang: WUHAN_ARRIVAL_ROWS.map((row) => ({
+    ...row,
+    id: row.id + 100,
+    sourceRecordId: `hg-${row.sourceRecordId}`,
+    productCode: `HG-${row.productCode}`,
+    department: row.department || '黄冈',
+    planQuantity: roundTo(toSafeNumber(row.planQuantity) * 0.82, 0),
+    planVolume: roundTo(toSafeNumber(row.planVolume) * 0.84, 2),
+    actualQuantity: roundTo(toSafeNumber(row.actualQuantity) * 0.8, 0),
+    actualVolume: roundTo(toSafeNumber(row.actualVolume) * 0.81, 2)
+  })),
+  tianmen: WUHAN_ARRIVAL_ROWS.map((row) => ({
+    ...row,
+    id: row.id + 200,
+    sourceRecordId: `tm-${row.sourceRecordId}`,
+    productCode: `TM-${row.productCode}`,
+    department: row.department || '天门',
+    planQuantity: roundTo(toSafeNumber(row.planQuantity) * 0.73, 0),
+    planVolume: roundTo(toSafeNumber(row.planVolume) * 0.75, 2),
+    actualQuantity: roundTo(toSafeNumber(row.actualQuantity) * 0.72, 0),
+    actualVolume: roundTo(toSafeNumber(row.actualVolume) * 0.73, 2)
+  }))
+}
+
 const WMS_OVERVIEW_BY_WAREHOUSE = {
   wuhan: {
     warehouseName: 'Wuhan Warehouse',
@@ -158,6 +234,22 @@ const SYNC_CONFIGS = {
       lastSyncAt: getDateTimeString()
     }
   ],
+  arrivalFeishuConfigs: [
+    {
+      id: 101,
+      name: '武汉仓-回货到货飞书',
+      warehouseCode: 'wuhan',
+      baseUrl: 'https://open.feishu.cn',
+      appId: 'placeholder_arrival_wuhan',
+      appSecret: 'placeholder_arrival_secret_wuhan',
+      appToken: 'placeholder_arrival_token_wuhan',
+      tableId: 'placeholder_arrival_table_wuhan',
+      viewId: null,
+      isActive: true,
+      skipSslVerify: false,
+      lastSyncAt: getDateTimeString()
+    }
+  ],
   wmsConfigs: [
     {
       id: 1,
@@ -222,12 +314,47 @@ const SYNC_CONFIGS = {
     tianmen: 3,
     shenzhen: 4
   },
+  activeArrivalFeishuConfigIds: {
+    wuhan: 101
+  },
   activeWmsConfigIds: {
     wuhan: 1,
     huanggang: 2,
     tianmen: 3,
     shenzhen: 4
   }
+}
+
+const FEISHU_BOT_PUSH_CONFIG = {
+  scene: 'capacity_summary_daily',
+  isEnabled: true,
+  pushTime: '08:30',
+  timezone: 'Asia/Shanghai',
+  messageFormat: 'image',
+  messageScope: 'warehouse_summary',
+  messageType: 'image',
+  baseUrl: 'https://open.feishu.cn',
+  appId: 'cli_mock_feishu_app_id',
+  appSecret: 'mock_feishu_app_secret',
+  ownerEmail: '917627@winnermedical.com',
+  ownerMobile: '15997244248',
+  skipSslVerify: false,
+  receiverDisplay: '917***@winnermedical.com / 159****4248',
+  receiverSourceCandidates: ['email', 'mobile'],
+  resolvedOpenIdMasked: '',
+  resolvedFrom: null,
+  lastResolvedAt: null,
+  lastResolveStatus: null,
+  lastResolveMessage: null,
+  lastPushAt: null,
+  lastPushStatus: null,
+  lastPushTrigger: null,
+  lastPushMessage: null,
+  lastPushedBusinessDate: null,
+  lastImageRenderedAt: null,
+  lastImageUploadStatus: null,
+  lastImageUploadMessage: null,
+  nextScheduledAt: null
 }
 
 function getDateTimeString() {
@@ -294,6 +421,25 @@ function getActiveWmsConfigIdByWarehouse(warehouseCode) {
   return SYNC_CONFIGS.activeWmsConfigIds?.[code] || null
 }
 
+function getActiveArrivalFeishuConfigIdByWarehouse(warehouseCode) {
+  const code = getTargetWarehouseCode(warehouseCode)
+  return (
+    SYNC_CONFIGS.activeConfigIds?.['return-plan-feishu']?.[code]
+    || SYNC_CONFIGS.activeArrivalFeishuConfigIds?.[code]
+    || null
+  )
+}
+
+function toSafeNumber(value) {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+function matchesKeyword(value, keyword) {
+  if (!keyword) return true
+  return String(value || '').toLowerCase().includes(String(keyword).toLowerCase())
+}
+
 export function getMockWarehouses() {
   return clone(WAREHOUSES)
 }
@@ -329,7 +475,177 @@ export function getMockWmsOverview(warehouseCode) {
 }
 
 export function getMockSyncConfigs() {
-  return clone(SYNC_CONFIGS)
+  const capacityFeishuConfigs = clone(SYNC_CONFIGS.feishuConfigs || [])
+  const capacityWmsConfigs = clone(SYNC_CONFIGS.wmsConfigs || [])
+  const returnPlanFeishuConfigs = clone(
+    (SYNC_CONFIGS.arrivalFeishuConfigs || []).filter((item) => !item.businessType || item.businessType === 'return_plan')
+  )
+  const arrivalStatusFeishuConfigs = clone(
+    (SYNC_CONFIGS.arrivalStatusFeishuConfigs || []).length > 0
+      ? SYNC_CONFIGS.arrivalStatusFeishuConfigs
+      : capacityFeishuConfigs
+        .filter((item) => ['wuhan', 'huanggang', 'tianmen'].includes(item.warehouseCode))
+        .map((item) => ({
+          ...item,
+          id: item.id + 200,
+          name: `${item.warehouseCode} 到货情况-飞书`,
+          businessType: 'arrival_status',
+          appId: `placeholder_arrival_status_${item.warehouseCode}`,
+          appSecret: `placeholder_arrival_status_secret_${item.warehouseCode}`,
+          appToken: `placeholder_arrival_status_token_${item.warehouseCode}`,
+          tableId: `placeholder_arrival_status_table_${item.warehouseCode}`
+        }))
+  )
+  const arrivalStatusWmsConfigs = clone(
+    (SYNC_CONFIGS.arrivalStatusWmsConfigs || []).length > 0
+      ? SYNC_CONFIGS.arrivalStatusWmsConfigs
+      : capacityWmsConfigs
+        .filter((item) => ['wuhan', 'huanggang', 'tianmen'].includes(item.warehouseCode))
+        .map((item) => ({
+          ...item,
+          id: item.id + 300,
+          name: `${item.warehouseCode} 到货情况-WMS`,
+          appCode: `${item.warehouseCode}_arrival_wms_app`
+        }))
+  )
+
+  const activeConfigIds = {
+    'capacity-feishu': clone(SYNC_CONFIGS.activeFeishuConfigIds || {}),
+    'capacity-wms': clone(SYNC_CONFIGS.activeWmsConfigIds || {}),
+    'return-plan-feishu': clone(SYNC_CONFIGS.activeArrivalFeishuConfigIds || {}),
+    'arrival-status-feishu': Object.fromEntries(arrivalStatusFeishuConfigs.map((item) => [item.warehouseCode, item.id])),
+    'arrival-status-wms': Object.fromEntries(arrivalStatusWmsConfigs.map((item) => [item.warehouseCode, item.id]))
+  }
+
+  return {
+    ...clone(SYNC_CONFIGS),
+    capacityFeishuConfigs,
+    capacityWmsConfigs,
+    returnPlanFeishuConfigs,
+    arrivalStatusFeishuConfigs,
+    arrivalStatusWmsConfigs,
+    activeConfigIds
+  }
+}
+
+export function getMockFeishuBotPushConfig() {
+  const now = new Date()
+  const next = new Date(now)
+  const [hour, minute] = String(FEISHU_BOT_PUSH_CONFIG.pushTime || '08:30').split(':').map((item) => Number(item || 0))
+  next.setHours(hour, minute, 0, 0)
+  if (next <= now) {
+    next.setDate(next.getDate() + 1)
+  }
+
+  return {
+    ...clone(FEISHU_BOT_PUSH_CONFIG),
+    nextScheduledAt: next.toLocaleString('zh-CN')
+  }
+}
+
+export function updateMockFeishuBotPushConfig(payload = {}) {
+  FEISHU_BOT_PUSH_CONFIG.isEnabled = Boolean(payload.is_enabled)
+  FEISHU_BOT_PUSH_CONFIG.pushTime = payload.push_time || FEISHU_BOT_PUSH_CONFIG.pushTime
+  FEISHU_BOT_PUSH_CONFIG.baseUrl = payload.base_url || FEISHU_BOT_PUSH_CONFIG.baseUrl
+  FEISHU_BOT_PUSH_CONFIG.appId = payload.app_id || FEISHU_BOT_PUSH_CONFIG.appId
+  FEISHU_BOT_PUSH_CONFIG.appSecret = payload.app_secret || FEISHU_BOT_PUSH_CONFIG.appSecret
+  FEISHU_BOT_PUSH_CONFIG.ownerEmail = payload.owner_email || ''
+  FEISHU_BOT_PUSH_CONFIG.ownerMobile = payload.owner_mobile || ''
+  FEISHU_BOT_PUSH_CONFIG.skipSslVerify = Boolean(payload.skip_ssl_verify)
+  FEISHU_BOT_PUSH_CONFIG.receiverDisplay = `${FEISHU_BOT_PUSH_CONFIG.ownerEmail ? '917***@winnermedical.com' : '-'} / ${FEISHU_BOT_PUSH_CONFIG.ownerMobile ? '159****4248' : '-'}`
+
+  return getMockFeishuBotPushConfig()
+}
+
+export function testMockFeishuBotPush() {
+  const cards = ['wuhan', 'huanggang', 'tianmen'].map((code) => {
+    const overview = WMS_OVERVIEW_BY_WAREHOUSE[code]
+    const title = code === 'wuhan' ? '武汉仓库容数据' : code === 'huanggang' ? '黄冈仓库容数据' : '天门仓库容数据'
+    const totalCapacity = Number(overview.totalCapacity || 0)
+    const usedCapacity = Number(overview.inventoryVolume || 0)
+    const unusedCapacity = Number(overview.remainCapacity || 0)
+    const usageRate = roundTo(usedCapacity / (totalCapacity || 1) * 100, 2)
+
+    return {
+      key: code,
+      title,
+      sourceDate: YESTERDAY,
+      unusedCapacity,
+      usageRate,
+      totalCapacity,
+      usedCapacity,
+      empty: false,
+      emptyMessage: null,
+      attentionMessage: null
+    }
+  })
+
+  const digest = {
+    generatedAt: getDateTimeString(),
+    expectedBusinessDate: YESTERDAY,
+    cards,
+    warehouses: ['wuhan', 'huanggang', 'tianmen'].map((code) => {
+      const overview = WMS_OVERVIEW_BY_WAREHOUSE[code]
+      const usageRate = roundTo(Number(overview.inventoryVolume || 0) / Number(overview.totalCapacity || 1) * 100, 2)
+      return {
+        warehouseCode: code,
+        warehouseName: code === 'wuhan' ? '武汉仓' : code === 'huanggang' ? '黄冈仓' : '天门仓',
+        totalCapacity: Number(overview.totalCapacity || 0),
+        usedCapacity: Number(overview.inventoryVolume || 0),
+        unusedCapacity: Number(overview.remainCapacity || 0),
+        usageRate,
+        sourceDate: YESTERDAY,
+        hasData: true,
+        isStale: false,
+        statusTags: usageRate >= 85 ? ['正常', '高负载'] : ['正常']
+      }
+    }),
+    overall: {
+      highestUsageWarehouse: {
+        warehouseCode: 'wuhan',
+        warehouseName: '武汉仓',
+        usageRate: 80.86
+      },
+      highRiskWarehouses: [],
+      abnormalWarehouses: [],
+      hasAnyData: true
+    }
+  }
+
+  FEISHU_BOT_PUSH_CONFIG.lastResolvedAt = getDateTimeString()
+  FEISHU_BOT_PUSH_CONFIG.lastResolveStatus = 'success'
+  FEISHU_BOT_PUSH_CONFIG.lastResolveMessage = '已通过邮箱解析接收人。'
+  FEISHU_BOT_PUSH_CONFIG.lastPushAt = getDateTimeString()
+  FEISHU_BOT_PUSH_CONFIG.lastPushStatus = 'success'
+  FEISHU_BOT_PUSH_CONFIG.lastPushTrigger = 'manual'
+  FEISHU_BOT_PUSH_CONFIG.lastPushMessage = '飞书库容汇总图片推送成功。'
+  FEISHU_BOT_PUSH_CONFIG.resolvedFrom = 'email'
+  FEISHU_BOT_PUSH_CONFIG.resolvedOpenIdMasked = 'ou_1***9abc'
+  FEISHU_BOT_PUSH_CONFIG.lastImageRenderedAt = getDateTimeString()
+  FEISHU_BOT_PUSH_CONFIG.lastImageUploadStatus = 'success'
+  FEISHU_BOT_PUSH_CONFIG.lastImageUploadMessage = '图片上传成功'
+
+  return {
+    trigger: 'manual',
+    messageType: 'image',
+    receiver: {
+      openId: 'ou_mock_receiver',
+      resolvedFrom: 'email',
+      resolvedOpenIdMasked: FEISHU_BOT_PUSH_CONFIG.resolvedOpenIdMasked
+    },
+    resolvedOpenIdMasked: FEISHU_BOT_PUSH_CONFIG.resolvedOpenIdMasked,
+    summaryDigest: digest,
+    imageMeta: {
+      imagePath: '/mock/capacity-summary.png',
+      imageFilename: 'capacity-summary.png',
+      mimeType: 'image/png',
+      width: 1560,
+      height: 760
+    },
+    pushResult: {
+      messageId: 'om_mock_message_id'
+    }
+  }
 }
 
 export function getMockFeishuSyncResult(warehouseCode, feishuConfigId) {
@@ -356,6 +672,130 @@ export function getMockWmsSyncResult(wmsConfigId, warehouseCode) {
     meta: {
       mock: true,
       wmsConfigId: wmsConfigId || getActiveWmsConfigIdByWarehouse(warehouseCode)
+    },
+    syncTime: getDateTimeString()
+  }
+}
+
+export function getMockWuhanArrivalQueries(params = {}) {
+  const warehouseCode = ['wuhan', 'huanggang', 'tianmen'].includes(params.warehouse_code)
+    ? params.warehouse_code
+    : 'wuhan'
+  const sourceRows = clone(ARRIVAL_ROWS_BY_WAREHOUSE[warehouseCode] || [])
+  const queryType = params.query_type === 'actual' ? 'actual' : 'plan'
+  const page = Math.max(1, Number(params.page || 1))
+  const pageSize = Math.max(1, Number(params.page_size || 20))
+  const availableDates = Array.from(new Set(sourceRows.map((item) => item.snapshotDate))).sort((a, b) => (a < b ? 1 : -1))
+  const selectedDate = params.snapshot_date
+    || (queryType === 'actual' ? (availableDates[0] || '') : '')
+
+  const quantityKey = queryType === 'actual' ? 'actualQuantity' : 'planQuantity'
+  const volumeKey = queryType === 'actual' ? 'actualVolume' : 'planVolume'
+
+  const quantityMin = params.quantity_min === undefined || params.quantity_min === null || params.quantity_min === ''
+    ? null
+    : toSafeNumber(params.quantity_min)
+  const quantityMax = params.quantity_max === undefined || params.quantity_max === null || params.quantity_max === ''
+    ? null
+    : toSafeNumber(params.quantity_max)
+  const volumeMin = params.volume_min === undefined || params.volume_min === null || params.volume_min === ''
+    ? null
+    : toSafeNumber(params.volume_min)
+  const volumeMax = params.volume_max === undefined || params.volume_max === null || params.volume_max === ''
+    ? null
+    : toSafeNumber(params.volume_max)
+
+  let list = sourceRows
+    .filter((item) => !selectedDate || item.snapshotDate === selectedDate)
+    .filter((item) => matchesKeyword(item.productCode, params.product_keyword))
+    .filter((item) => matchesKeyword(item.department, params.department_keyword))
+    .filter((item) => quantityMin === null || toSafeNumber(item[quantityKey]) >= quantityMin)
+    .filter((item) => quantityMax === null || toSafeNumber(item[quantityKey]) <= quantityMax)
+    .filter((item) => volumeMin === null || toSafeNumber(item[volumeKey]) >= volumeMin)
+    .filter((item) => volumeMax === null || toSafeNumber(item[volumeKey]) <= volumeMax)
+
+  if (queryType === 'actual') {
+    list = list.filter((item) => toSafeNumber(item.actualQuantity) > 0 || toSafeNumber(item.actualVolume) > 0)
+  }
+
+  list = list
+    .slice()
+    .sort((a, b) => (
+      toSafeNumber(b[quantityKey]) - toSafeNumber(a[quantityKey])
+      || toSafeNumber(b[volumeKey]) - toSafeNumber(a[volumeKey])
+      || String(b.snapshotDate).localeCompare(String(a.snapshotDate))
+    ))
+    .map((item) => ({
+      ...item,
+      quantity: toSafeNumber(item[quantityKey]),
+      volume: toSafeNumber(item[volumeKey])
+    }))
+
+  const total = list.length
+  const start = (page - 1) * pageSize
+  const paged = list.slice(start, start + pageSize)
+
+  return {
+    queryType,
+    warehouseCode,
+    availableDates,
+    selectedDate,
+    list: paged,
+    pagination: {
+      total,
+      page,
+      pageSize
+    }
+  }
+}
+
+export function getMockFeishuArrivalSyncResult(input = null, warehouseCodeLegacy = 'wuhan') {
+  const payload = (
+    input !== null
+    && typeof input === 'object'
+    && !Array.isArray(input)
+  )
+    ? input
+    : {
+        arrival_feishu_config_id: input || null,
+        warehouse_code: warehouseCodeLegacy || 'wuhan',
+        sync_scope: 'current'
+      }
+
+  const syncScope = payload.sync_scope === 'all' ? 'all' : 'current'
+  const targetCodes = syncScope === 'all'
+    ? ['wuhan', 'huanggang', 'tianmen']
+    : [payload.warehouse_code || 'wuhan']
+
+  const perWarehouse = Object.fromEntries(
+    targetCodes.map((code) => {
+      const list = ARRIVAL_ROWS_BY_WAREHOUSE[code] || []
+      return [code, {
+        warehouse: { code },
+        totalRecords: list.length,
+        acceptedRecords: list.length,
+        skippedRecords: 0,
+        ingestedRowCount: list.length
+      }]
+    })
+  )
+
+  const firstWarehouseCode = targetCodes[0] || 'wuhan'
+  const firstArrivalConfigId = payload.arrival_feishu_config_id || getActiveArrivalFeishuConfigIdByWarehouse(firstWarehouseCode)
+
+  return {
+    success: true,
+    data: {
+      warehouse: {
+        code: firstWarehouseCode
+      }
+    },
+    meta: {
+      mock: true,
+      arrivalFeishuConfigId: firstArrivalConfigId,
+      ingestedRowCount: perWarehouse[firstWarehouseCode]?.ingestedRowCount || 0,
+      perWarehouse,
+      failedWarehouses: []
     },
     syncTime: getDateTimeString()
   }

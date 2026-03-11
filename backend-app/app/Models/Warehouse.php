@@ -40,4 +40,9 @@ class Warehouse extends Model
     {
         return $this->hasMany(HuanggangFeishuSnapshot::class);
     }
+
+    public function wuhanArrivalRecords(): HasMany
+    {
+        return $this->hasMany(WuhanArrivalRecord::class);
+    }
 }

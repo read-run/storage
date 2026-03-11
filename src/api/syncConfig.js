@@ -1,6 +1,14 @@
-﻿import http from './http.js'
+import http from './http.js'
 import config from '../config/index.js'
 import { getMockSyncConfigs } from '../mock/viewerData.js'
+
+const GROUP_ENDPOINTS = {
+  'capacity-feishu': '/sync-configs/feishu',
+  'capacity-wms': '/sync-configs/wms',
+  'return-plan-feishu': '/sync-configs/arrival-feishu',
+  'arrival-status-feishu': '/sync-configs/arrival-feishu',
+  'arrival-status-wms': '/sync-configs/arrival-wms'
+}
 
 function normalizeError(error, fallback) {
   const status = error?.response?.status
@@ -25,6 +33,48 @@ function assertWritableMode() {
   }
 }
 
+function resolveGroupEndpoint(group) {
+  const endpoint = GROUP_ENDPOINTS[group]
+  if (!endpoint) {
+    throw new Error(`未知同步配置分组: ${group}`)
+  }
+  return endpoint
+}
+
+function resolveArrivalBusinessType(group, payload = {}) {
+  if (group === 'return-plan-feishu') {
+    return payload.business_type || 'return_plan'
+  }
+  if (group === 'arrival-status-feishu') {
+    return payload.business_type || 'arrival_status'
+  }
+  return null
+}
+
+function withGroupPayload(group, payload = {}) {
+  const nextPayload = { ...payload }
+  const businessType = resolveArrivalBusinessType(group, payload)
+  if (businessType) {
+    nextPayload.business_type = businessType
+  }
+  return nextPayload
+}
+
+function assertReturnPlanWriteAllowed(group, payload = {}, warehouseCode = null) {
+  if (group !== 'return-plan-feishu') {
+    return
+  }
+
+  const targetWarehouse = (warehouseCode || payload.warehouse_code || '').trim()
+  if (!targetWarehouse) {
+    return
+  }
+
+  if (targetWarehouse !== 'wuhan') {
+    throw new Error('黄冈/天门回货计划-飞书配置继承武汉仓，不支持单独保存或设为生效。')
+  }
+}
+
 export async function getSyncConfigs() {
   if (config.useMockData) {
     return getMockSyncConfigs()
@@ -44,30 +94,54 @@ export async function getSyncConfigs() {
   }
 }
 
-export async function createFeishuConfig(payload) {
+export async function saveSyncConfig(group, payload, id = null) {
   assertWritableMode()
+  assertReturnPlanWriteAllowed(group, payload)
+  const endpoint = resolveGroupEndpoint(group)
+  const requestPayload = withGroupPayload(group, payload)
+
   try {
-    const response = await http.post('/sync-configs/feishu', payload)
+    const response = id
+      ? await http.put(`${endpoint}/${id}`, requestPayload)
+      : await http.post(endpoint, requestPayload)
     if (!response.data?.success) {
-      throw new Error(response.data?.message || '创建飞书配置失败')
+      throw new Error(response.data?.message || '保存同步配置失败')
     }
     return response.data.data
   } catch (error) {
-    throw new Error(normalizeError(error, '创建飞书配置失败'))
+    throw new Error(normalizeError(error, '保存同步配置失败'))
   }
 }
 
-export async function updateFeishuConfig(id, payload) {
+export async function activateSyncConfig(group, id, warehouseCode) {
   assertWritableMode()
+  assertReturnPlanWriteAllowed(group, {}, warehouseCode)
+  const endpoint = resolveGroupEndpoint(group)
+  const payload = {
+    warehouse_code: warehouseCode || null
+  }
+  const businessType = resolveArrivalBusinessType(group)
+  if (businessType) {
+    payload.business_type = businessType
+  }
+
   try {
-    const response = await http.put(`/sync-configs/feishu/${id}`, payload)
+    const response = await http.post(`${endpoint}/${id}/activate`, payload)
     if (!response.data?.success) {
-      throw new Error(response.data?.message || '更新飞书配置失败')
+      throw new Error(response.data?.message || '启用同步配置失败')
     }
     return response.data.data
   } catch (error) {
-    throw new Error(normalizeError(error, '更新飞书配置失败'))
+    throw new Error(normalizeError(error, '启用同步配置失败'))
   }
+}
+
+export async function createFeishuConfig(payload) {
+  return saveSyncConfig('capacity-feishu', payload)
+}
+
+export async function updateFeishuConfig(id, payload) {
+  return saveSyncConfig('capacity-feishu', payload, id)
 }
 
 export async function deleteFeishuConfig(id) {
@@ -84,44 +158,27 @@ export async function deleteFeishuConfig(id) {
 }
 
 export async function activateFeishuConfig(id, warehouseCode) {
-  assertWritableMode()
-  try {
-    const response = await http.post(`/sync-configs/feishu/${id}/activate`, {
-      warehouse_code: warehouseCode || null
-    })
-    if (!response.data?.success) {
-      throw new Error(response.data?.message || '启用飞书配置失败')
-    }
-    return response.data.data
-  } catch (error) {
-    throw new Error(normalizeError(error, '启用飞书配置失败'))
-  }
+  return activateSyncConfig('capacity-feishu', id, warehouseCode)
+}
+
+export async function createArrivalFeishuConfig(payload) {
+  return saveSyncConfig('return-plan-feishu', payload)
+}
+
+export async function updateArrivalFeishuConfig(id, payload) {
+  return saveSyncConfig('return-plan-feishu', payload, id)
+}
+
+export async function activateArrivalFeishuConfig(id, warehouseCode) {
+  return activateSyncConfig('return-plan-feishu', id, warehouseCode || 'wuhan')
 }
 
 export async function createWmsConfig(payload) {
-  assertWritableMode()
-  try {
-    const response = await http.post('/sync-configs/wms', payload)
-    if (!response.data?.success) {
-      throw new Error(response.data?.message || '创建 WMS 配置失败')
-    }
-    return response.data.data
-  } catch (error) {
-    throw new Error(normalizeError(error, '创建 WMS 配置失败'))
-  }
+  return saveSyncConfig('capacity-wms', payload)
 }
 
 export async function updateWmsConfig(id, payload) {
-  assertWritableMode()
-  try {
-    const response = await http.put(`/sync-configs/wms/${id}`, payload)
-    if (!response.data?.success) {
-      throw new Error(response.data?.message || '更新 WMS 配置失败')
-    }
-    return response.data.data
-  } catch (error) {
-    throw new Error(normalizeError(error, '更新 WMS 配置失败'))
-  }
+  return saveSyncConfig('capacity-wms', payload, id)
 }
 
 export async function deleteWmsConfig(id) {
@@ -138,16 +195,5 @@ export async function deleteWmsConfig(id) {
 }
 
 export async function activateWmsConfig(id, warehouseCode) {
-  assertWritableMode()
-  try {
-    const response = await http.post(`/sync-configs/wms/${id}/activate`, {
-      warehouse_code: warehouseCode || null
-    })
-    if (!response.data?.success) {
-      throw new Error(response.data?.message || '启用 WMS 配置失败')
-    }
-    return response.data.data
-  } catch (error) {
-    throw new Error(normalizeError(error, '启用 WMS 配置失败'))
-  }
+  return activateSyncConfig('capacity-wms', id, warehouseCode)
 }

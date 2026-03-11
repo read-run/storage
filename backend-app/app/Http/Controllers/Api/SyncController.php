@@ -3,16 +3,19 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\ArrivalFeishuConfig;
 use App\Models\CapacityRecord;
 use App\Models\FeishuConfig;
 use App\Models\HuanggangFeishuSnapshot;
 use App\Models\Product;
 use App\Models\TianmenFeishuSnapshot;
+use App\Models\WuhanArrivalRecord;
 use App\Models\WuhanFeishuSnapshot;
 use App\Models\Warehouse;
 use App\Models\WmsConfig;
 use App\Models\WmsOverview;
 use App\Services\FeishuSyncService;
+use App\Services\WuhanArrivalSyncService;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -24,13 +27,159 @@ use Throwable;
 class SyncController extends Controller
 {
     public function __construct(
-        private readonly FeishuSyncService $feishuSyncService
+        private readonly FeishuSyncService $feishuSyncService,
+        private readonly WuhanArrivalSyncService $wuhanArrivalSyncService
     ) {
     }
 
     public function syncFeishu(Request $request): JsonResponse
     {
         return $this->syncFeishuV2($request);
+    }
+
+    public function syncFeishuArrival(Request $request): JsonResponse
+    {
+        $payload = $request->validate([
+            'arrival_feishu_config_id' => 'nullable|integer|min:1',
+            'warehouse_code' => 'nullable|string|in:wuhan,huanggang,tianmen',
+            'sync_scope' => 'nullable|string|in:current,all',
+        ]);
+
+        $scope = (string) ($payload['sync_scope'] ?? 'current');
+        $targetWarehouseCodes = $scope === 'all'
+            ? ['wuhan', 'huanggang', 'tianmen']
+            : [trim((string) ($payload['warehouse_code'] ?? 'wuhan')) ?: 'wuhan'];
+
+        $perWarehouse = [];
+        $failedWarehouses = [];
+
+        foreach ($targetWarehouseCodes as $warehouseCode) {
+            $warehouse = Warehouse::query()->where('code', $warehouseCode)->first();
+            if (!$warehouse) {
+                $failedWarehouses[] = [
+                    'warehouseCode' => $warehouseCode,
+                    'reasonCode' => 'WAREHOUSE_NOT_FOUND',
+                    'reason' => sprintf('Warehouse %s not found.', $warehouseCode),
+                ];
+                continue;
+            }
+
+            $explicitConfigId = $scope === 'current' && isset($payload['arrival_feishu_config_id'])
+                ? (int) $payload['arrival_feishu_config_id']
+                : null;
+            $resolvedConfig = $this->resolveArrivalFeishuSyncConfig($request, $warehouseCode, $explicitConfigId);
+            $arrivalConfig = $resolvedConfig['config'];
+            if (!$arrivalConfig) {
+                $failedWarehouses[] = [
+                    'warehouseCode' => $warehouseCode,
+                    'reasonCode' => $resolvedConfig['reasonCode'] ?? 'CONFIG_NOT_FOUND',
+                    'reason' => $resolvedConfig['reason']
+                        ?? sprintf('No active return-plan Feishu config found for %s.', $warehouseCode),
+                ];
+                continue;
+            }
+            $configSourceWarehouse = (string) ($resolvedConfig['sourceWarehouseCode'] ?? $warehouseCode);
+
+            $missingFields = $this->getArrivalSyncMissingFields($arrivalConfig);
+            if ($missingFields !== []) {
+                $failedWarehouses[] = [
+                    'warehouseCode' => $warehouseCode,
+                    'reasonCode' => $configSourceWarehouse === SyncConfigController::RETURN_PLAN_MASTER_WAREHOUSE
+                        && $warehouseCode !== SyncConfigController::RETURN_PLAN_MASTER_WAREHOUSE
+                        ? 'CONFIG_INHERITED_BUT_MASTER_INVALID'
+                        : 'CONFIG_INCOMPLETE',
+                    'reason' => 'Arrival Feishu config is incomplete.',
+                    'missingFields' => $missingFields,
+                ];
+                continue;
+            }
+
+            if ($this->looksLikePlaceholderArrivalConfig($arrivalConfig)) {
+                $failedWarehouses[] = [
+                    'warehouseCode' => $warehouseCode,
+                    'reasonCode' => $configSourceWarehouse === SyncConfigController::RETURN_PLAN_MASTER_WAREHOUSE
+                        && $warehouseCode !== SyncConfigController::RETURN_PLAN_MASTER_WAREHOUSE
+                        ? 'CONFIG_INHERITED_BUT_MASTER_INVALID'
+                        : 'CONFIG_PLACEHOLDER',
+                    'reason' => 'Arrival Feishu config still uses placeholder values.',
+                ];
+                continue;
+            }
+
+            try {
+                $syncPayload = $this->wuhanArrivalSyncService->sync($arrivalConfig, $warehouseCode);
+                $persistMeta = $this->persistWuhanArrivalRecords($warehouse, $syncPayload['rows'] ?? []);
+                $arrivalConfig->update(['last_sync_at' => now()]);
+            } catch (Throwable $e) {
+                $failedWarehouses[] = [
+                    'warehouseCode' => $warehouseCode,
+                    'reasonCode' => 'FEISHU_FETCH_FAILED',
+                    'reason' => 'Arrival Feishu sync failed: ' . $e->getMessage(),
+                ];
+                continue;
+            }
+
+            $perWarehouse[$warehouseCode] = [
+                'warehouse' => [
+                    'id' => $warehouse->id,
+                    'code' => $warehouse->code,
+                    'name' => $warehouse->name,
+                ],
+                'configUsed' => [
+                    'id' => $arrivalConfig->id,
+                    'name' => $arrivalConfig->name,
+                    'sourceWarehouseCode' => $configSourceWarehouse,
+                ],
+                'configSourceWarehouse' => $configSourceWarehouse,
+                'totalRecords' => (int) ($syncPayload['totalRecords'] ?? 0),
+                'acceptedRecords' => (int) ($syncPayload['acceptedRecords'] ?? 0),
+                'skippedRecords' => (int) ($syncPayload['skippedRecords'] ?? 0),
+                'ingestedRowCount' => (int) ($persistMeta['ingestedRowCount'] ?? 0),
+                'ingestedDateCount' => (int) ($persistMeta['ingestedDateCount'] ?? 0),
+                'defaultDate' => (string) ($persistMeta['defaultDate'] ?? now('Asia/Shanghai')->subDay()->toDateString()),
+                'hasDefaultDateData' => (bool) ($persistMeta['hasDefaultDateData'] ?? false),
+            ];
+        }
+
+        if ($perWarehouse === []) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Arrival Feishu sync failed for all target warehouses.',
+                'meta' => [
+                    'perWarehouse' => [],
+                    'failedWarehouses' => $failedWarehouses,
+                ],
+                'syncTime' => now()->toDateTimeString(),
+            ], 422);
+        }
+
+        $firstWarehouse = array_key_first($perWarehouse);
+        $firstResult = $firstWarehouse ? $perWarehouse[$firstWarehouse] : null;
+
+        return response()->json([
+            'success' => true,
+            'message' => $failedWarehouses === []
+                ? 'Arrival Feishu sync success.'
+                : 'Arrival Feishu sync partially succeeded.',
+            'data' => [
+                'warehouse' => $firstResult['warehouse'] ?? null,
+            ],
+            'meta' => [
+                // Backward compatibility for existing single-warehouse callers.
+                'arrivalFeishuConfig' => $firstResult['configUsed'] ?? null,
+                'totalRecords' => $firstResult['totalRecords'] ?? 0,
+                'acceptedRecords' => $firstResult['acceptedRecords'] ?? 0,
+                'skippedRecords' => $firstResult['skippedRecords'] ?? 0,
+                'ingestedRowCount' => $firstResult['ingestedRowCount'] ?? 0,
+                'ingestedDateCount' => $firstResult['ingestedDateCount'] ?? 0,
+                'defaultDate' => $firstResult['defaultDate'] ?? now('Asia/Shanghai')->subDay()->toDateString(),
+                'hasDefaultDateData' => $firstResult['hasDefaultDateData'] ?? false,
+
+                'perWarehouse' => $perWarehouse,
+                'failedWarehouses' => $failedWarehouses,
+            ],
+            'syncTime' => now()->toDateTimeString(),
+        ]);
     }
 
     public function syncWms(Request $request): JsonResponse
@@ -235,6 +384,97 @@ class SyncController extends Controller
             ?? FeishuConfig::query()->orderBy('id')->first();
     }
 
+    private function resolveArrivalFeishuSyncConfig(Request $request, string $warehouseCode = 'wuhan', ?int $explicitConfigId = null): array
+    {
+        $configId = $explicitConfigId ?: $request->input('arrival_feishu_config_id');
+        if ($configId && $warehouseCode === SyncConfigController::RETURN_PLAN_MASTER_WAREHOUSE) {
+            $matched = ArrivalFeishuConfig::query()->find($configId);
+            if (
+                $matched
+                && $matched->warehouse_code === $warehouseCode
+                && ($matched->business_type ?? SyncConfigController::ARRIVAL_TYPE_RETURN_PLAN) === SyncConfigController::ARRIVAL_TYPE_RETURN_PLAN
+            ) {
+                return [
+                    'config' => $matched,
+                    'sourceWarehouseCode' => $warehouseCode,
+                    'reasonCode' => null,
+                    'reason' => null,
+                ];
+            }
+        }
+
+        if (
+            in_array($warehouseCode, SyncConfigController::RETURN_PLAN_INHERITED_WAREHOUSES, true)
+        ) {
+            $masterConfig = $this->findReturnPlanConfigByWarehouse(SyncConfigController::RETURN_PLAN_MASTER_WAREHOUSE);
+            if (!$masterConfig) {
+                return [
+                    'config' => null,
+                    'sourceWarehouseCode' => SyncConfigController::RETURN_PLAN_MASTER_WAREHOUSE,
+                    'reasonCode' => 'CONFIG_INHERITED_BUT_MASTER_MISSING',
+                    'reason' => 'Master return-plan Feishu config for wuhan is missing.',
+                ];
+            }
+
+            return [
+                'config' => $masterConfig,
+                'sourceWarehouseCode' => SyncConfigController::RETURN_PLAN_MASTER_WAREHOUSE,
+                'reasonCode' => null,
+                'reason' => null,
+            ];
+        }
+
+        $localConfig = $this->findReturnPlanConfigByWarehouse($warehouseCode);
+
+        if (!$localConfig) {
+            return [
+                'config' => null,
+                'sourceWarehouseCode' => $warehouseCode,
+                'reasonCode' => 'CONFIG_NOT_FOUND',
+                'reason' => sprintf('No active return-plan Feishu config found for %s.', $warehouseCode),
+            ];
+        }
+
+        return [
+            'config' => $localConfig,
+            'sourceWarehouseCode' => $warehouseCode,
+            'reasonCode' => null,
+            'reason' => null,
+        ];
+    }
+
+    private function findReturnPlanConfigByWarehouse(string $warehouseCode): ?ArrivalFeishuConfig
+    {
+        return ArrivalFeishuConfig::query()
+            ->where('warehouse_code', $warehouseCode)
+            ->where('business_type', SyncConfigController::ARRIVAL_TYPE_RETURN_PLAN)
+            ->where('is_active', true)
+            ->first()
+            ?? ArrivalFeishuConfig::query()
+                ->where('warehouse_code', $warehouseCode)
+                ->where('business_type', SyncConfigController::ARRIVAL_TYPE_RETURN_PLAN)
+                ->orderBy('id')
+                ->first();
+    }
+
+    private function looksLikePlaceholderArrivalConfig(ArrivalFeishuConfig $config): bool
+    {
+        $candidates = [
+            (string) $config->app_id,
+            (string) $config->app_secret,
+            (string) $config->app_token,
+            (string) $config->table_id,
+        ];
+
+        foreach ($candidates as $value) {
+            if (stripos($value, 'placeholder') !== false) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private function resolveWmsConfig(Request $request): ?WmsConfig
     {
         $configId = $request->input('wms_config_id');
@@ -270,6 +510,32 @@ class SyncController extends Controller
         }
         if (empty($config->app_code)) {
             $missing[] = 'app_code';
+        }
+
+        return $missing;
+    }
+
+    private function getArrivalSyncMissingFields(ArrivalFeishuConfig $config): array
+    {
+        $missing = [];
+
+        if (empty($config->warehouse_code)) {
+            $missing[] = 'warehouse_code';
+        }
+        if (empty($config->base_url)) {
+            $missing[] = 'base_url';
+        }
+        if (empty($config->app_id)) {
+            $missing[] = 'app_id';
+        }
+        if (empty($config->app_secret)) {
+            $missing[] = 'app_secret';
+        }
+        if (empty($config->app_token)) {
+            $missing[] = 'app_token';
+        }
+        if (empty($config->table_id)) {
+            $missing[] = 'table_id';
         }
 
         return $missing;
@@ -441,6 +707,92 @@ class SyncController extends Controller
             }
 
             $cleanupQuery = WuhanFeishuSnapshot::query()->where('warehouse_id', $warehouse->id);
+            if ($sourceRecordIds !== []) {
+                $cleanupQuery->whereNotIn('source_record_id', $sourceRecordIds);
+            }
+            $cleanupQuery->delete();
+        });
+
+        return [
+            'ingestedRowCount' => count($upsertRows),
+            'ingestedDateCount' => count($dateSet),
+            'defaultDate' => $defaultDate,
+            'hasDefaultDateData' => isset($dateSet[$defaultDate]),
+        ];
+    }
+
+    private function persistWuhanArrivalRecords(Warehouse $warehouse, array $rows): array
+    {
+        $defaultDate = now('Asia/Shanghai')->subDay()->toDateString();
+        if (!in_array($warehouse->code, ['wuhan', 'huanggang', 'tianmen'], true)) {
+            return [
+                'ingestedRowCount' => 0,
+                'ingestedDateCount' => 0,
+                'defaultDate' => $defaultDate,
+                'hasDefaultDateData' => false,
+            ];
+        }
+
+        $upsertRows = [];
+        $sourceRecordIds = [];
+        $dateSet = [];
+
+        foreach ($rows as $index => $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+
+            $snapshotDate = $this->normalizeSnapshotDate((string) ($row['snapshotDate'] ?? ''));
+            if (!$snapshotDate) {
+                continue;
+            }
+
+            $sourceRecordId = trim((string) ($row['sourceRecordId'] ?? ''));
+            if ($sourceRecordId === '') {
+                $sourceRecordId = 'arrival-row-' . ($index + 1) . '-' . md5($snapshotDate . json_encode($row));
+            }
+
+            $rawFields = is_array($row['rawFields'] ?? null) ? $row['rawFields'] : [];
+            $upsertRows[] = [
+                'warehouse_id' => $warehouse->id,
+                'source_record_id' => $sourceRecordId,
+                'snapshot_date' => $snapshotDate,
+                'product_code' => trim((string) ($row['productCode'] ?? '')),
+                'department' => trim((string) ($row['department'] ?? '')),
+                'plan_quantity' => round($this->toFloatValue($row['planQuantity'] ?? 0), 2),
+                'plan_volume' => round($this->toFloatValue($row['planVolume'] ?? 0), 2),
+                'actual_quantity' => round($this->toFloatValue($row['actualQuantity'] ?? 0), 2),
+                'actual_volume' => round($this->toFloatValue($row['actualVolume'] ?? 0), 2),
+                'raw_fields' => json_encode($rawFields, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                'synced_at' => now(),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ];
+            $sourceRecordIds[] = $sourceRecordId;
+            $dateSet[$snapshotDate] = true;
+        }
+
+        DB::transaction(function () use ($warehouse, $upsertRows, $sourceRecordIds): void {
+            if ($upsertRows !== []) {
+                WuhanArrivalRecord::query()->upsert(
+                    $upsertRows,
+                    ['warehouse_id', 'source_record_id'],
+                    [
+                        'snapshot_date',
+                        'product_code',
+                        'department',
+                        'plan_quantity',
+                        'plan_volume',
+                        'actual_quantity',
+                        'actual_volume',
+                        'raw_fields',
+                        'synced_at',
+                        'updated_at',
+                    ]
+                );
+            }
+
+            $cleanupQuery = WuhanArrivalRecord::query()->where('warehouse_id', $warehouse->id);
             if ($sourceRecordIds !== []) {
                 $cleanupQuery->whereNotIn('source_record_id', $sourceRecordIds);
             }

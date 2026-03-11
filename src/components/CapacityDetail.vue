@@ -103,6 +103,13 @@
           :description="huanggangEmptyStateMessage || '所选日期暂无可展示数据'"
         />
       </el-card>
+
+      <WarehousePlanQueryPanel
+        :visible="isHuanggangMode"
+        warehouse-code="huanggang"
+        warehouse-name="黄冈仓"
+        :external-refresh-token="wuhanArrivalRefreshToken"
+      />
     </template>
 
     <template v-else-if="isWuhanMode">
@@ -144,6 +151,19 @@
           :description="wuhanEmptyStateMessage || '所选日期暂无可展示数据'"
         />
       </el-card>
+
+      <WarehousePlanQueryPanel
+        :visible="isWuhanMode"
+        warehouse-code="wuhan"
+        warehouse-name="武汉仓"
+        :external-refresh-token="wuhanArrivalRefreshToken"
+      />
+
+      <WuhanArrivalQueryPanel
+        :visible="isWuhanMode"
+        :default-date="wuhanSelectedDate"
+        :external-refresh-token="wuhanArrivalRefreshToken"
+      />
     </template>
 
     <template v-else-if="isTianmenMode">
@@ -165,6 +185,13 @@
       <el-empty
         v-if="!tianmenMetrics"
         :description="tianmenEmptyStateMessage || '该日期暂无可展示数据'"
+      />
+
+      <WarehousePlanQueryPanel
+        :visible="isTianmenMode"
+        warehouse-code="tianmen"
+        warehouse-name="天门仓"
+        :external-refresh-token="wuhanArrivalRefreshToken"
       />
     </template>
 
@@ -357,6 +384,8 @@
 <script setup>
 import { computed } from 'vue'
 import { Refresh } from '@element-plus/icons-vue'
+import WuhanArrivalQueryPanel from './WuhanArrivalQueryPanel.vue'
+import WarehousePlanQueryPanel from './WarehousePlanQueryPanel.vue'
 
 const props = defineProps({
   warehouseName: {
@@ -440,6 +469,10 @@ const props = defineProps({
     type: String,
     default: ''
   },
+  wuhanArrivalRefreshToken: {
+    type: Number,
+    default: 0
+  },
   tianmenSelectedDate: {
     type: String,
     default: ''
@@ -451,6 +484,14 @@ const props = defineProps({
   tianmenMetrics: {
     type: Object,
     default: null
+  },
+  tianmenRows: {
+    type: Array,
+    default: () => []
+  },
+  tianmenColumns: {
+    type: Array,
+    default: () => []
   },
   tianmenEmptyStateMessage: {
     type: String,

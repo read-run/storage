@@ -116,6 +116,22 @@ class CapacityController extends Controller
             ->orderByDesc('updated_at')
             ->first();
 
+        $snapshotRows = TianmenFeishuSnapshot::query()
+            ->where('warehouse_id', $warehouse->id)
+            ->whereDate('snapshot_date', $selectedDate)
+            ->orderByDesc('updated_at')
+            ->get();
+
+        $tianmenRows = $snapshotRows->map(static function (TianmenFeishuSnapshot $row): array {
+            return [
+                'sourceRecordId' => (string) $row->source_record_id,
+                'snapshotDate' => optional($row->snapshot_date)->toDateString(),
+                'fields' => is_array($row->raw_fields) ? $row->raw_fields : [],
+            ];
+        })->values()->all();
+
+        $tianmenColumns = $this->resolveTianmenColumns($tianmenRows);
+
         $tianmenMetrics = $selectedRow ? [
             'remainSlot' => (float) $selectedRow->remain_slot,
             'storedVolume' => (float) $selectedRow->stored_volume,
@@ -147,6 +163,8 @@ class CapacityController extends Controller
                 'availableDates' => $availableDates,
                 'selectedDate' => $selectedDate,
                 'tianmenMetrics' => $tianmenMetrics,
+                'tianmenColumns' => $tianmenColumns,
+                'tianmenRows' => $tianmenRows,
                 'emptyStateMessage' => $emptyStateMessage,
             ],
         ]);
@@ -301,6 +319,28 @@ class CapacityController extends Controller
     }
 
     private function resolveHuanggangColumns(array $rows): array
+    {
+        $columns = [];
+        $seen = [];
+
+        foreach ($rows as $row) {
+            $fields = is_array($row['fields'] ?? null) ? $row['fields'] : [];
+            foreach (array_keys($fields) as $key) {
+                if (!is_string($key) || trim($key) === '') {
+                    continue;
+                }
+                if (isset($seen[$key])) {
+                    continue;
+                }
+                $seen[$key] = true;
+                $columns[] = $key;
+            }
+        }
+
+        return $columns;
+    }
+
+    private function resolveTianmenColumns(array $rows): array
     {
         $columns = [];
         $seen = [];

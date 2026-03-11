@@ -1,20 +1,24 @@
 <template>
-  <CapacityManage />
+  <CapacitySummaryImage v-if="isSummaryImagePage" />
+  <CapacityManage v-else />
 </template>
 
 <script setup>
 import CapacityManage from './views/CapacityManage.vue'
+import CapacitySummaryImage from './views/CapacitySummaryImage.vue'
+
+const isSummaryImagePage = window.location.pathname === '/summary-image'
 </script>
 
 <style>
-/* 全局样式重置 */
 * {
   margin: 0;
   padding: 0;
   box-sizing: border-box;
 }
 
-html, body {
+html,
+body {
   width: 100%;
   height: 100%;
   font-family: 'Helvetica Neue', Helvetica, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Arial, sans-serif;

@@ -31,4 +31,13 @@ return [
         'region' => env('AWS_DEFAULT_REGION', 'us-east-1'),
     ],
 
+    'feishu_bot' => [
+        'app_id' => env('FEISHU_BOT_APP_ID'),
+        'app_secret' => env('FEISHU_BOT_APP_SECRET'),
+        'base_url' => env('FEISHU_BOT_BASE_URL', 'https://open.feishu.cn'),
+        'owner_email' => env('FEISHU_BOT_OWNER_EMAIL'),
+        'owner_mobile' => env('FEISHU_BOT_OWNER_MOBILE'),
+        'skip_ssl_verify' => env('FEISHU_BOT_SKIP_SSL_VERIFY', false),
+    ],
+
 ];

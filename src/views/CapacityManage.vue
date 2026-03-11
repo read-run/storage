@@ -6,9 +6,9 @@
       :active-warehouse="currentWarehouse"
       :active-menu-key="activeMenuKey"
       :show-summary-entry="true"
+      :show-sync-config-entry="true"
       :view-only="viewOnlyMode"
       @select-warehouse="handleSelectWarehouse"
-      @open-sync-config="openSyncConfigDialog"
     />
 
     <div class="content-area">
@@ -47,6 +47,25 @@
             @click="handleSyncFeishuAll"
           >
             同步飞书（全部仓）
+          </el-button>
+          <el-button
+            v-if="isWuhanWarehouse"
+            type="warning"
+            size="small"
+            :loading="syncingArrivalFeishu"
+            :disabled="!currentArrivalFeishuConfigId"
+            @click="handleSyncArrivalFeishu"
+          >
+            同步回货/到货
+          </el-button>
+          <el-button
+            type="warning"
+            size="small"
+            plain
+            :loading="syncingArrivalFeishu"
+            @click="handleSyncArrivalFeishuAll"
+          >
+            同步回货计划（全部仓）
           </el-button>
           <el-button
             type="success"
@@ -122,6 +141,11 @@
           :forecast-data="forecastData"
         />
       </template>
+      <SyncConfigManagementPanel
+        v-else-if="activeViewMode === 'sync-config'"
+        :view-only="viewOnlyMode"
+        @updated="handleSyncConfigUpdated"
+      />
       <CapacityDetail
         v-else
         :warehouse-name="currentWarehouseName"
@@ -142,10 +166,13 @@
         :wuhan-rows="wuhanRows"
         :wuhan-columns="wuhanColumns"
         :wuhan-empty-state-message="wuhanEmptyStateMessage"
+        :wuhan-arrival-refresh-token="wuhanArrivalRefreshToken"
         :is-tianmen-mode="isTianmenWarehouse"
         :tianmen-selected-date="tianmenSelectedDate"
         :tianmen-available-dates="tianmenAvailableDates"
         :tianmen-metrics="tianmenMetrics"
+        :tianmen-rows="tianmenRows"
+        :tianmen-columns="tianmenColumns"
         :tianmen-empty-state-message="tianmenEmptyStateMessage"
         :loading="loading"
         :last-update-time="lastUpdateTime"
@@ -155,295 +182,6 @@
         @change-tianmen-date="handleChangeTianmenDate"
       />
     </div>
-
-    <el-dialog
-      v-model="configDialogVisible"
-      title="同步配置管理"
-      width="94vw"
-      top="2vh"
-      class="compact-dialog"
-      @closed="handleConfigDialogClosed"
-      destroy-on-close
-    >
-      <el-tabs v-model="configTab" class="config-dialog-tabs">
-        <el-tab-pane v-if="!viewOnlyMode" label="飞书多维表格配置" name="feishu">
-          <div class="config-pane">
-            <el-row :gutter="12" class="config-row">
-              <el-col :span="10" class="config-col">
-                <el-card class="pane-card form-card" shadow="never">
-                  <template #header>飞书配置（按仓唯一）</template>
-                  <el-form :model="feishuForm" label-position="top" class="config-form" size="small">
-                    <el-form-item label="配置名称">
-                      <el-input :model-value="feishuFormName" readonly />
-                    </el-form-item>
-                    <el-form-item label="所属仓库">
-                      <el-select
-                        v-model="feishuForm.warehouseCode"
-                        placeholder="请选择所属仓库"
-                        style="width: 100%"
-                      >
-                        <el-option
-                          v-for="warehouse in displayWarehouses"
-                          :key="`feishu-form-${warehouse.code}`"
-                          :label="warehouse.name"
-                          :value="warehouse.code"
-                        />
-                      </el-select>
-                    </el-form-item>
-                    <el-form-item label="飞书接口域名">
-                      <el-input
-                        v-model="feishuForm.baseUrl"
-                        placeholder="建议填写 https://open.feishu.cn（支持粘贴飞书表格完整链接）"
-                      />
-                    </el-form-item>
-                    <el-form-item label="App ID">
-                      <el-input v-model="feishuForm.appId" />
-                    </el-form-item>
-                    <el-form-item label="App Secret">
-                      <el-input v-model="feishuForm.appSecret" show-password />
-                    </el-form-item>
-
-                    <div class="advanced-toggle">
-                      <el-button type="primary" link @click="feishuAdvancedOpen = !feishuAdvancedOpen">
-                        {{ feishuAdvancedOpen ? '收起高级设置' : '展开高级设置' }}
-                      </el-button>
-                    </div>
-
-                    <div v-show="feishuAdvancedOpen" class="advanced-section">
-                      <el-form-item label="App Token（可选）">
-                        <el-input v-model="feishuForm.appToken" placeholder="留空可从飞书链接自动解析" />
-                      </el-form-item>
-                      <el-form-item label="Table ID（可选）">
-                        <el-input v-model="feishuForm.tableId" placeholder="留空可从飞书链接自动解析" />
-                      </el-form-item>
-                      <el-form-item label="View ID（可选）">
-                        <el-input
-                          v-model="feishuForm.viewId"
-                          placeholder="例如：vewmBMkhLm（留空则读取整张表）"
-                        />
-                      </el-form-item>
-                      <el-form-item>
-                        <el-checkbox v-model="feishuForm.skipSslVerify">
-                          跳过 SSL 证书校验（仅用于内网自签名证书）
-                        </el-checkbox>
-                      </el-form-item>
-                      <el-form-item>
-                        <el-checkbox v-model="feishuForm.isActive">保存后设为所属仓生效配置</el-checkbox>
-                      </el-form-item>
-                    </div>
-
-                    <el-form-item class="form-actions">
-                      <el-button type="primary" size="small" @click="saveFeishuConfig">保存</el-button>
-                      <el-button size="small" @click="resetFeishuForm">重置</el-button>
-                    </el-form-item>
-                  </el-form>
-                </el-card>
-              </el-col>
-
-              <el-col :span="14" class="config-col">
-                <el-card class="pane-card list-card" shadow="never">
-                  <template #header>飞书配置列表</template>
-                  <div class="table-area">
-                    <el-table :data="pagedFeishuConfigs" border size="small" class="compact-table">
-                      <el-table-column prop="name" label="名称" min-width="120" show-overflow-tooltip />
-                      <el-table-column label="所属仓库" width="96" align="center">
-                        <template #default="{ row }">
-                          <el-tag :type="row.warehouseCode ? 'success' : 'info'" size="small">
-                            {{ getWarehouseLabel(row.warehouseCode) }}
-                          </el-tag>
-                        </template>
-                      </el-table-column>
-                      <el-table-column prop="appId" label="App ID" min-width="140" show-overflow-tooltip />
-                      <el-table-column label="生效" width="72" align="center">
-                        <template #default="{ row }">
-                          <el-tag v-if="row.isActive" type="success" size="small">生效</el-tag>
-                        </template>
-                      </el-table-column>
-                      <el-table-column prop="lastSyncAt" label="最近同步" min-width="130" show-overflow-tooltip />
-                      <el-table-column label="操作" min-width="190" fixed="right">
-                        <template #default="{ row }">
-                          <el-button type="primary" text size="small" @click="editFeishuConfig(row)">编辑</el-button>
-                          <el-button type="info" text size="small" @click="openDetailDrawer('feishu', row)">详情</el-button>
-                          <el-button type="success" text size="small" @click="activateFeishu(row.id, row.warehouseCode)">设为生效</el-button>
-                        </template>
-                      </el-table-column>
-                    </el-table>
-                  </div>
-                  <div class="table-pagination">
-                    <el-pagination
-                      v-model:current-page="feishuPage"
-                      :page-size="feishuPageSize"
-                      :total="feishuConfigs.length"
-                      layout="prev, pager, next, total"
-                      size="small"
-                      :hide-on-single-page="false"
-                    />
-                  </div>
-                </el-card>
-              </el-col>
-            </el-row>
-          </div>
-        </el-tab-pane>
-
-        <el-tab-pane v-if="!viewOnlyMode" label="WMS 系统配置" name="wms">
-          <div class="config-pane">
-            <el-row :gutter="12" class="config-row">
-              <el-col :span="10" class="config-col">
-                <el-card class="pane-card form-card" shadow="never">
-                  <template #header>WMS 配置（按仓唯一）</template>
-                  <el-form :model="wmsForm" label-position="top" class="config-form" size="small">
-                    <el-form-item label="配置名称">
-                      <el-input :model-value="wmsFormName" readonly />
-                    </el-form-item>
-                    <el-form-item label="所属仓库">
-                      <el-select
-                        v-model="wmsForm.warehouseCode"
-                        placeholder="请选择所属仓库"
-                        style="width: 100%"
-                      >
-                        <el-option
-                          v-for="warehouse in displayWarehouses"
-                          :key="warehouse.code"
-                          :label="warehouse.name"
-                          :value="warehouse.code"
-                        />
-                      </el-select>
-                    </el-form-item>
-                    <el-form-item label="WMS 接口地址">
-                      <el-input v-model="wmsForm.baseUrl" placeholder="https://wms.example.com" />
-                    </el-form-item>
-
-                    <div class="advanced-toggle">
-                      <el-button type="primary" link @click="wmsAdvancedOpen = !wmsAdvancedOpen">
-                        {{ wmsAdvancedOpen ? '收起高级设置' : '展开高级设置' }}
-                      </el-button>
-                    </div>
-
-                    <div v-show="wmsAdvancedOpen" class="advanced-section">
-                      <el-form-item label="API Key / Cookie（访问Token，可选）">
-                        <el-input
-                          v-model="wmsForm.apiKey"
-                          show-password
-                          placeholder="可填 Bearer token，或完整 Cookie（含 wis_access_token=...）"
-                        />
-                      </el-form-item>
-                      <el-form-item label="应用编码（page-app-code，可选）">
-                        <el-input v-model="wmsForm.appCode" placeholder="例如：wh-wms-app" />
-                      </el-form-item>
-                      <el-form-item label="库存汇总接口路径（可选）">
-                        <el-input
-                          v-model="wmsForm.inventorySummaryPath"
-                          placeholder="/api/wms/report/location/inventory/get_inventory_summary"
-                        />
-                      </el-form-item>
-                      <el-form-item label="总库容（立方米，可选）">
-                        <el-input-number
-                          v-model="wmsForm.manualTotalCapacity"
-                          :min="0"
-                          :precision="2"
-                          :step="100"
-                          style="width: 100%"
-                          controls-position="right"
-                        />
-                      </el-form-item>
-                      <el-form-item>
-                        <el-checkbox v-model="wmsForm.skipSslVerify">
-                          跳过 SSL 证书校验（仅用于内网自签名证书）
-                        </el-checkbox>
-                      </el-form-item>
-                      <el-form-item label="说明">
-                        <el-input v-model="wmsForm.description" />
-                      </el-form-item>
-                      <el-form-item>
-                        <el-checkbox v-model="wmsForm.isActive">保存后设为所属仓生效配置</el-checkbox>
-                      </el-form-item>
-                    </div>
-
-                    <el-form-item class="form-actions">
-                      <el-button type="primary" size="small" @click="saveWmsConfig">保存</el-button>
-                      <el-button size="small" @click="resetWmsForm">重置</el-button>
-                    </el-form-item>
-                  </el-form>
-                </el-card>
-              </el-col>
-
-              <el-col :span="14" class="config-col">
-                <el-card class="pane-card list-card" shadow="never">
-                  <template #header>WMS 配置列表</template>
-                  <div class="table-area">
-                    <el-table :data="pagedWmsConfigs" border size="small" class="compact-table">
-                      <el-table-column prop="name" label="名称" min-width="110" show-overflow-tooltip />
-                      <el-table-column label="所属仓库" width="96" align="center">
-                        <template #default="{ row }">
-                          <el-tag :type="row.warehouseCode ? 'success' : 'info'" size="small">
-                            {{ getWarehouseLabel(row.warehouseCode) }}
-                          </el-tag>
-                        </template>
-                      </el-table-column>
-                      <el-table-column prop="baseUrl" label="接口地址" min-width="150" show-overflow-tooltip />
-                      <el-table-column label="生效" width="72" align="center">
-                        <template #default="{ row }">
-                          <el-tag v-if="row.isActive" type="success" size="small">生效</el-tag>
-                        </template>
-                      </el-table-column>
-                      <el-table-column prop="lastSyncAt" label="最近同步" min-width="130" show-overflow-tooltip />
-                      <el-table-column label="操作" min-width="220" fixed="right">
-                        <template #default="{ row }">
-                          <el-button type="primary" text size="small" @click="editWmsConfig(row)">编辑</el-button>
-                          <el-button type="info" text size="small" @click="openDetailDrawer('wms', row)">详情</el-button>
-                          <el-button type="success" text size="small" @click="activateWms(row.id, row.warehouseCode)">设为生效</el-button>
-                        </template>
-                      </el-table-column>
-                    </el-table>
-                  </div>
-                  <div class="table-pagination">
-                    <el-pagination
-                      v-model:current-page="wmsPage"
-                      :page-size="wmsPageSize"
-                      :total="wmsConfigs.length"
-                      layout="prev, pager, next, total"
-                      size="small"
-                      :hide-on-single-page="false"
-                    />
-                  </div>
-                </el-card>
-              </el-col>
-            </el-row>
-          </div>
-        </el-tab-pane>
-
-      </el-tabs>
-    </el-dialog>
-
-    <el-drawer
-      v-model="detailDrawerVisible"
-      :title="detailType === 'feishu' ? '飞书配置详情' : 'WMS 配置详情'"
-      size="420px"
-      append-to-body
-    >
-      <el-descriptions v-if="detailRow" :column="1" border size="small">
-        <template v-if="detailType === 'feishu'">
-          <el-descriptions-item label="名称">{{ detailRow.name || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="所属仓库">{{ getWarehouseLabel(detailRow.warehouseCode) }}</el-descriptions-item>
-          <el-descriptions-item label="飞书接口域名">{{ detailRow.baseUrl || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="App Token">{{ maskSensitive(detailRow.appToken) }}</el-descriptions-item>
-          <el-descriptions-item label="Table ID">{{ detailRow.tableId || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="View ID">{{ detailRow.viewId || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="SSL校验">{{ detailRow.skipSslVerify ? '已跳过' : '严格' }}</el-descriptions-item>
-        </template>
-        <template v-else>
-          <el-descriptions-item label="名称">{{ detailRow.name || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="所属仓库">{{ getWarehouseLabel(detailRow.warehouseCode) }}</el-descriptions-item>
-          <el-descriptions-item label="接口地址">{{ detailRow.baseUrl || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="API Key / Cookie">{{ maskSensitive(detailRow.apiKey) }}</el-descriptions-item>
-          <el-descriptions-item label="应用编码">{{ detailRow.appCode || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="汇总接口路径">{{ detailRow.inventorySummaryPath || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="总库容（立方米）">{{ detailRow.manualTotalCapacity ?? '-' }}</el-descriptions-item>
-          <el-descriptions-item label="SSL校验">{{ detailRow.skipSslVerify ? '已跳过' : '严格' }}</el-descriptions-item>
-          <el-descriptions-item label="说明">{{ detailRow.description || '-' }}</el-descriptions-item>
-        </template>
-      </el-descriptions>
-    </el-drawer>
   </div>
 </template>
 
@@ -454,15 +192,20 @@ import WarehouseMenu from '../components/WarehouseMenu.vue'
 import CapacityDetail from '../components/CapacityDetail.vue'
 import CapacitySummaryPanel from '../components/CapacitySummaryPanel.vue'
 import CapacityForecastPanel from '../components/CapacityForecastPanel.vue'
+import SyncConfigManagementPanel from '../components/SyncConfigManagementPanel.vue'
 import config from '../config/index.js'
 import { syncFeishuData } from '../api/feishu.js'
 import {
+  activateArrivalFeishuConfig,
   activateFeishuConfig,
   activateWmsConfig,
+  createArrivalFeishuConfig,
   createFeishuConfig,
   createWmsConfig,
-  getSyncConfigs
+  getSyncConfigs,
+  updateArrivalFeishuConfig
 } from '../api/syncConfig.js'
+import { syncFeishuArrival } from '../api/wuhanArrival.js'
 import {
   getCapacityRecords,
   getCapacityForecast,
@@ -478,6 +221,7 @@ const FIXED_WAREHOUSES = [
   { code: 'shenzhen', name: '深圳仓' }
 ]
 const SUMMARY_MENU_KEY = 'capacity-summary'
+const SYNC_CONFIG_MENU_KEY = 'sync-config-management'
 
 const warehouseNameMap = Object.fromEntries(
   FIXED_WAREHOUSES.map((item) => [item.code, item.name])
@@ -497,11 +241,15 @@ const summary = ref({
 const wmsOverviewMap = ref({})
 const loading = ref(false)
 const syncingFeishu = ref(false)
+const syncingArrivalFeishu = ref(false)
 const syncingWms = ref(false)
 const lastUpdateTime = ref('')
+const wuhanArrivalRefreshToken = ref(0)
 const tianmenSelectedDate = ref('')
 const tianmenAvailableDates = ref([])
 const tianmenMetrics = ref(null)
+const tianmenRows = ref([])
+const tianmenColumns = ref([])
 const tianmenEmptyStateMessage = ref('')
 const huanggangSelectedDate = ref('')
 const huanggangAvailableDates = ref([])
@@ -515,8 +263,10 @@ const wuhanColumns = ref([])
 const wuhanEmptyStateMessage = ref('')
 
 const feishuConfigs = ref([])
+const arrivalFeishuConfigs = ref([])
 const wmsConfigs = ref([])
 const activeFeishuConfigIds = ref({})
+const activeArrivalFeishuConfigIds = ref({})
 const activeWmsConfigIds = ref({})
 const configDialogVisible = ref(false)
 const configTab = ref('feishu')
@@ -525,6 +275,7 @@ const wmsPageSize = 4
 const feishuPage = ref(1)
 const wmsPage = ref(1)
 const feishuAdvancedOpen = ref(false)
+const arrivalFeishuAdvancedOpen = ref(false)
 const wmsAdvancedOpen = ref(false)
 const detailDrawerVisible = ref(false)
 const detailType = ref('feishu')
@@ -565,6 +316,18 @@ const feishuForm = ref({
   isActive: false
 })
 
+const arrivalFeishuForm = ref({
+  warehouseCode: 'wuhan',
+  baseUrl: 'https://open.feishu.cn',
+  appId: '',
+  appSecret: '',
+  appToken: '',
+  tableId: '',
+  viewId: '',
+  skipSslVerify: false,
+  isActive: true
+})
+
 const wmsForm = ref({
   warehouseCode: '',
   baseUrl: '',
@@ -586,7 +349,9 @@ const currentWarehouseName = computed(() => {
 const activeMenuKey = computed(() => (
   activeViewMode.value === 'summary'
     ? SUMMARY_MENU_KEY
-    : currentWarehouse.value
+    : activeViewMode.value === 'sync-config'
+      ? SYNC_CONFIG_MENU_KEY
+      : currentWarehouse.value
 ))
 
 const currentWmsOverview = computed(() => {
@@ -627,6 +392,10 @@ const feishuFormName = computed(() => (
   buildFixedConfigName('feishu', feishuForm.value.warehouseCode)
 ))
 
+const arrivalFeishuFormName = computed(() => (
+  buildFixedConfigName('arrival-feishu', arrivalFeishuForm.value.warehouseCode || 'wuhan')
+))
+
 const wmsFormName = computed(() => (
   buildFixedConfigName('wms', wmsForm.value.warehouseCode)
 ))
@@ -637,6 +406,14 @@ const currentWarehouseFeishuConfigId = computed(() => (
 
 const currentWarehouseWmsConfigId = computed(() => (
   getActiveWmsConfigForWarehouse(currentWarehouse.value)?.id || null
+))
+
+const currentArrivalFeishuConfig = computed(() => (
+  arrivalFeishuConfigs.value.find((item) => item.warehouseCode === 'wuhan') || null
+))
+
+const currentArrivalFeishuConfigId = computed(() => (
+  activeArrivalFeishuConfigIds.value?.wuhan || currentArrivalFeishuConfig.value?.id || null
 ))
 
 const hasAllFeishuTargets = computed(() => (
@@ -763,13 +540,13 @@ function computeWuhanSummary(payload, fallbackDate) {
 
   rows.forEach((row) => {
     const fields = row?.fields || {}
-    const type = String(fields?.库容类型 || '').trim()
-    const volume = toNumberSafe(fields?.方数)
-    if (type === '总库容') {
+    const type = String(pickFieldValue(fields, ['库容类型', '类型', 'capacityType'], '')).trim()
+    const volume = toNumberSafe(pickFieldValue(fields, ['方数', '体积', 'volume'], 0))
+    if (isTotalCapacityType(type)) {
       totalCapacity += volume
       hasTotal = true
     }
-    if (type === '已使用库容') {
+    if (isUsedCapacityType(type)) {
       usedCapacity += volume
       hasUsed = true
     }
@@ -786,10 +563,10 @@ function computeWuhanSummary(payload, fallbackDate) {
 function computeHuanggangSummary(payload, fallbackDate) {
   const rows = Array.isArray(payload?.huanggangRows) ? payload.huanggangRows : []
   const fields = rows[0]?.fields || {}
-  const flatRemain = toNumberSafe(fields?.昨日平库剩余库容)
-  const highRemain = toNumberSafe(fields?.昨日立库剩余库容)
-  const flatUsed = toNumberSafe(fields?.昨日平库已存货库容)
-  const highUsed = toNumberSafe(fields?.昨日立库已存货库容)
+  const flatRemain = toNumberSafe(pickFieldValue(fields, ['昨日平库剩余库容'], 0))
+  const highRemain = toNumberSafe(pickFieldValue(fields, ['昨日立库剩余库容'], 0))
+  const flatUsed = toNumberSafe(pickFieldValue(fields, ['昨日平库已存货库容'], 0))
+  const highUsed = toNumberSafe(pickFieldValue(fields, ['昨日立库已存货库容'], 0))
   const usedCapacity = flatUsed + highUsed
   const totalCapacity = flatRemain + highRemain + usedCapacity
   const metric = normalizeCapacityMetrics(totalCapacity, usedCapacity)
@@ -799,6 +576,27 @@ function computeHuanggangSummary(payload, fallbackDate) {
     sourceDate: payload?.selectedDate || fallbackDate || '',
     hasData: rows.length > 0
   }
+}
+
+function pickFieldValue(fields, aliases, fallback = null) {
+  const source = fields && typeof fields === 'object' ? fields : {}
+  const keys = Array.isArray(aliases) ? aliases : [aliases]
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(source, key)) {
+      return source[key]
+    }
+  }
+  return fallback
+}
+
+function isTotalCapacityType(type) {
+  const value = String(type || '').trim()
+  return value === '总库容' || value.toLowerCase() === 'total_capacity'
+}
+
+function isUsedCapacityType(type) {
+  const value = String(type || '').trim()
+  return value === '已使用库容' || value.toLowerCase() === 'used_capacity'
 }
 
 function computeTianmenSummary(payload, fallbackDate) {
@@ -877,7 +675,11 @@ function getWarehouseLabel(warehouseCode) {
 function buildFixedConfigName(type, warehouseCode) {
   if (!warehouseCode) return ''
   const warehouseLabel = getWarehouseLabel(warehouseCode)
-  const suffix = type === 'feishu' ? '飞书' : 'WMS'
+  const suffix = type === 'feishu'
+    ? '飞书'
+    : type === 'arrival-feishu'
+      ? '回货到货飞书'
+      : 'WMS'
   return `${warehouseLabel}-${suffix}`
 }
 
@@ -952,6 +754,26 @@ function getActiveWmsConfigForWarehouse(warehouseCode) {
   ) || null
 }
 
+function getActiveArrivalFeishuConfigForWarehouse(warehouseCode) {
+  if (!warehouseCode) {
+    return null
+  }
+
+  const activeId = activeArrivalFeishuConfigIds.value?.[warehouseCode]
+  if (activeId) {
+    const matchedById = arrivalFeishuConfigs.value.find(
+      (item) => item.id === activeId && item.warehouseCode === warehouseCode
+    )
+    if (matchedById) return matchedById
+  }
+
+  return arrivalFeishuConfigs.value.find(
+    (item) => item.warehouseCode === warehouseCode && item.isActive
+  ) || arrivalFeishuConfigs.value.find(
+    (item) => item.warehouseCode === warehouseCode
+  ) || null
+}
+
 function refreshActiveConfigIdsForCurrentWarehouse() {
   if (!currentWarehouse.value) {
     return
@@ -972,6 +794,16 @@ function refreshActiveConfigIdsForCurrentWarehouse() {
       [currentWarehouse.value]: wmsActive.id
     }
   }
+
+  if (currentWarehouse.value === 'wuhan') {
+    const arrivalActive = getActiveArrivalFeishuConfigForWarehouse('wuhan')
+    if (arrivalActive) {
+      activeArrivalFeishuConfigIds.value = {
+        ...activeArrivalFeishuConfigIds.value,
+        wuhan: arrivalActive.id
+      }
+    }
+  }
 }
 
 function resetFeishuForm() {
@@ -986,6 +818,22 @@ function resetFeishuForm() {
     viewId: '',
     skipSslVerify: false,
     isActive: false
+  }
+}
+
+function resetArrivalFeishuForm() {
+  arrivalFeishuAdvancedOpen.value = false
+  const currentConfig = getActiveArrivalFeishuConfigForWarehouse('wuhan')
+  arrivalFeishuForm.value = {
+    warehouseCode: 'wuhan',
+    baseUrl: currentConfig?.baseUrl || 'https://open.feishu.cn',
+    appId: currentConfig?.appId || '',
+    appSecret: currentConfig?.appSecret || '',
+    appToken: currentConfig?.appToken || '',
+    tableId: currentConfig?.tableId || '',
+    viewId: currentConfig?.viewId || '',
+    skipSslVerify: !!currentConfig?.skipSslVerify,
+    isActive: true
   }
 }
 
@@ -1018,7 +866,7 @@ async function loadWarehouses() {
   try {
     list = await getWarehouses()
   } catch (error) {
-    console.warn('获取仓库列表失败，使用固定仓库列表:', error)
+    console.warn('获取仓库列表失败，使用固定仓库列表', error)
     list = []
   }
 
@@ -1041,16 +889,26 @@ async function loadWarehouses() {
 
 async function loadSyncConfigData() {
   const payload = await getSyncConfigs()
-  feishuConfigs.value = (payload.feishuConfigs || []).map((item) => ({
+  const capacityFeishuConfigs = payload.capacityFeishuConfigs || payload.feishuConfigs || []
+  const returnPlanFeishuConfigs = payload.returnPlanFeishuConfigs || payload.arrivalFeishuConfigs || []
+  const capacityWmsConfigs = payload.capacityWmsConfigs || payload.wmsConfigs || []
+  const activeConfigIds = payload.activeConfigIds || {}
+
+  feishuConfigs.value = capacityFeishuConfigs.map((item) => ({
     ...item,
     displayName: formatFeishuConfigDisplayName(item)
   }))
-  wmsConfigs.value = (payload.wmsConfigs || []).map((item) => ({
+  arrivalFeishuConfigs.value = returnPlanFeishuConfigs.map((item) => ({
+    ...item,
+    displayName: formatFeishuConfigDisplayName(item)
+  }))
+  wmsConfigs.value = capacityWmsConfigs.map((item) => ({
     ...item,
     displayName: formatWmsConfigDisplayName(item)
   }))
-  activeFeishuConfigIds.value = payload.activeFeishuConfigIds || buildActiveConfigMap(feishuConfigs.value)
-  activeWmsConfigIds.value = payload.activeWmsConfigIds || buildActiveConfigMap(wmsConfigs.value)
+  activeFeishuConfigIds.value = activeConfigIds['capacity-feishu'] || payload.activeFeishuConfigIds || buildActiveConfigMap(feishuConfigs.value)
+  activeArrivalFeishuConfigIds.value = activeConfigIds['return-plan-feishu'] || payload.activeArrivalFeishuConfigIds || buildActiveConfigMap(arrivalFeishuConfigs.value)
+  activeWmsConfigIds.value = activeConfigIds['capacity-wms'] || payload.activeWmsConfigIds || buildActiveConfigMap(wmsConfigs.value)
   syncConfigPages()
   if (detailDrawerVisible.value && detailRow.value) {
     const source = detailType.value === 'feishu' ? feishuConfigs.value : wmsConfigs.value
@@ -1059,6 +917,7 @@ async function loadSyncConfigData() {
     if (!latest) detailDrawerVisible.value = false
   }
   refreshActiveConfigIdsForCurrentWarehouse()
+  resetArrivalFeishuForm()
 }
 
 async function loadCapacity(warehouseCode) {
@@ -1125,6 +984,8 @@ async function loadCapacity(warehouseCode) {
   if (warehouseCode === 'tianmen') {
     tianmenAvailableDates.value = Array.isArray(payload?.availableDates) ? payload.availableDates : []
     tianmenMetrics.value = payload?.tianmenMetrics || null
+    tianmenRows.value = Array.isArray(payload?.tianmenRows) ? payload.tianmenRows : []
+    tianmenColumns.value = Array.isArray(payload?.tianmenColumns) ? payload.tianmenColumns : []
     tianmenEmptyStateMessage.value = payload?.emptyStateMessage || ''
     const selectedDate = payload?.selectedDate || tianmenSelectedDate.value
     if (selectedDate) {
@@ -1133,6 +994,8 @@ async function loadCapacity(warehouseCode) {
   } else {
     tianmenAvailableDates.value = []
     tianmenMetrics.value = null
+    tianmenRows.value = []
+    tianmenColumns.value = []
     tianmenEmptyStateMessage.value = ''
   }
 }
@@ -1216,7 +1079,7 @@ async function initialize() {
 
     lastUpdateTime.value = new Date().toLocaleString('zh-CN')
   } catch (error) {
-    console.error('初始化失败:', error)
+    console.error('鍒濆鍖栧け璐?', error)
     ElMessage.error(error.message || '初始化失败')
   } finally {
     loading.value = false
@@ -1235,6 +1098,18 @@ async function handleSelectWarehouse(menuKey) {
     } catch (error) {
       console.error('加载库容汇总失败:', error)
       ElMessage.error(error.message || '加载库容汇总失败')
+    }
+    return
+  }
+
+  if (menuKey === SYNC_CONFIG_MENU_KEY) {
+    if (activeViewMode.value === 'sync-config') return
+    activeViewMode.value = 'sync-config'
+    try {
+      await loadSyncConfigData()
+    } catch (error) {
+      console.error('加载同步配置失败:', error)
+      ElMessage.error(error.message || '加载同步配置失败')
     }
     return
   }
@@ -1306,6 +1181,15 @@ async function handleChangeHuanggangDate(date) {
   }
 }
 
+async function handleSyncConfigUpdated() {
+  try {
+    await loadSyncConfigData()
+    refreshActiveConfigIdsForCurrentWarehouse()
+  } catch (error) {
+    console.error('刷新同步配置失败:', error)
+  }
+}
+
 async function handleSelectFeishuConfig(selection) {
   const warehouseCode = selection?.warehouseCode || currentWarehouse.value
   const configId = selection?.configId ?? selection
@@ -1336,7 +1220,7 @@ async function handleSelectWmsConfig(selection) {
     }
     ElMessage.success('WMS 同步目标已切换')
   } catch (error) {
-    ElMessage.error(error.message || '切换 WMS 配置失败')
+    ElMessage.error(error.message || '切换WMS配置失败')
   }
 }
 
@@ -1372,6 +1256,100 @@ async function handleSyncFeishu() {
   } finally {
     loading.value = false
     syncingFeishu.value = false
+  }
+}
+
+async function handleSyncArrivalFeishu() {
+  if (viewOnlyMode) {
+    ElMessage.info('查看版不支持同步操作')
+    return
+  }
+  if (!isWuhanWarehouse.value) {
+    ElMessage.warning('仅武汉仓支持该同步')
+    return
+  }
+
+  const targetConfig = getActiveArrivalFeishuConfigForWarehouse('wuhan')
+  if (!targetConfig) {
+    ElMessage.warning('请先配置武汉仓回货/到货飞书配置')
+    return
+  }
+
+  syncingArrivalFeishu.value = true
+  try {
+    const result = await syncFeishuArrival({
+      arrival_feishu_config_id: targetConfig.id,
+      warehouse_code: 'wuhan',
+      sync_scope: 'current'
+    })
+    if (!result.success) {
+      ElMessage.error(`同步失败：${result.error}`)
+      return
+    }
+
+    await loadSyncConfigData()
+    wuhanArrivalRefreshToken.value += 1
+    lastUpdateTime.value = result.syncTime || new Date().toLocaleString('zh-CN')
+    ElMessage.success('武汉仓回货计划同步成功')
+  } catch (error) {
+    console.error('回货/到货同步失败:', error)
+    ElMessage.error(error.message || '回货/到货同步失败')
+  } finally {
+    syncingArrivalFeishu.value = false
+  }
+}
+
+async function handleSyncArrivalFeishuAll() {
+  if (viewOnlyMode) {
+    ElMessage.info('查看版不支持同步操作')
+    return
+  }
+
+  syncingArrivalFeishu.value = true
+  try {
+    const result = await syncFeishuArrival({
+      sync_scope: 'all'
+    })
+    if (!result.success) {
+      ElMessage.error(`同步失败：${result.error}`)
+      return
+    }
+
+    await loadSyncConfigData()
+    wuhanArrivalRefreshToken.value += 1
+    lastUpdateTime.value = result.syncTime || new Date().toLocaleString('zh-CN')
+
+    const perWarehouse = result.meta?.perWarehouse || {}
+    const failedWarehouses = Array.isArray(result.meta?.failedWarehouses) ? result.meta.failedWarehouses : []
+    const successCount = Object.keys(perWarehouse).length
+    const inheritedWarehouses = Object.values(perWarehouse)
+      .map((item) => ({
+        code: item?.warehouse?.code || '',
+        source: item?.configSourceWarehouse || item?.configUsed?.sourceWarehouseCode || ''
+      }))
+      .filter((item) => item.code && item.source === 'wuhan' && item.code !== 'wuhan')
+      .map((item) => getWarehouseLabel(item.code))
+
+    if (failedWarehouses.length === 0) {
+      const inheritedHint = inheritedWarehouses.length > 0
+        ? `（${inheritedWarehouses.join('、')}已继承武汉配置）`
+        : ''
+      ElMessage.success(`回货计划已同步：${successCount} 个仓${inheritedHint}`)
+      return
+    }
+
+    const failedText = failedWarehouses
+      .map((item) => `${getWarehouseLabel(item.warehouseCode)}: ${item.reason || item.reasonCode || '未知错误'}`)
+      .join('；')
+    const inheritedHint = inheritedWarehouses.length > 0
+      ? `；继承武汉配置：${inheritedWarehouses.join('、')}`
+      : ''
+    ElMessage.warning(`回货计划部分同步成功（成功 ${successCount}，失败：${failedText}${inheritedHint}）`)
+  } catch (error) {
+    console.error('回货计划批量同步失败:', error)
+    ElMessage.error(error.message || '回货计划批量同步失败')
+  } finally {
+    syncingArrivalFeishu.value = false
   }
 }
 
@@ -1477,6 +1455,7 @@ async function handleRefresh() {
       loadCapacity(currentWarehouse.value),
       loadWmsOverviewMap()
     ])
+    wuhanArrivalRefreshToken.value += 1
     lastUpdateTime.value = new Date().toLocaleString('zh-CN')
     ElMessage.success('数据刷新成功')
   } catch (error) {
@@ -1506,7 +1485,7 @@ async function handleSyncWmsAll() {
     for (const warehouseCode of warehouseCodes) {
       const matchedConfig = getActiveWmsConfigForWarehouse(warehouseCode)
       if (!matchedConfig) {
-        ElMessage.error(`${getWarehouseLabel(warehouseCode)}未设置生效 WMS 配置，批量中止`)
+        ElMessage.error(`${getWarehouseLabel(warehouseCode)}未设置生效WMS配置，批量中止`)
         return
       }
 
@@ -1546,6 +1525,7 @@ async function openSyncConfigDialog() {
   detailDrawerVisible.value = false
   detailRow.value = null
   resetFeishuForm()
+  resetArrivalFeishuForm()
   resetWmsForm()
   try {
     await loadSyncConfigData()
@@ -1587,7 +1567,7 @@ function editWmsConfig(row) {
 async function saveFeishuConfig() {
   const form = feishuForm.value
   if (!form.warehouseCode || !form.baseUrl || !form.appId || !form.appSecret) {
-    ElMessage.warning('请完整填写飞书配置（含所属仓库）')
+    ElMessage.warning('请完整填写飞书配置（含所属仓）')
     return
   }
 
@@ -1614,14 +1594,49 @@ async function saveFeishuConfig() {
   }
 }
 
+async function saveArrivalFeishuConfig() {
+  const form = arrivalFeishuForm.value
+  if (!form.baseUrl || !form.appId || !form.appSecret) {
+    ElMessage.warning('请完整填写回货/到货飞书配置')
+    return
+  }
+
+  const payload = {
+    name: buildFixedConfigName('arrival-feishu', 'wuhan'),
+    warehouse_code: 'wuhan',
+    base_url: form.baseUrl.trim(),
+    app_id: form.appId.trim(),
+    app_secret: form.appSecret.trim(),
+    app_token: form.appToken ? form.appToken.trim() : null,
+    table_id: form.tableId ? form.tableId.trim() : null,
+    view_id: form.viewId ? form.viewId.trim() : null,
+    skip_ssl_verify: !!form.skipSslVerify,
+    is_active: true
+  }
+
+  try {
+    const current = currentArrivalFeishuConfig.value
+    if (current?.id) {
+      await updateArrivalFeishuConfig(current.id, payload)
+    } else {
+      await createArrivalFeishuConfig(payload)
+    }
+    await loadSyncConfigData()
+    resetArrivalFeishuForm()
+    ElMessage.success('回货/到货飞书配置已保存')
+  } catch (error) {
+    ElMessage.error(error.message || '保存回货/到货飞书配置失败')
+  }
+}
+
 async function saveWmsConfig() {
   const form = wmsForm.value
   if (!form.warehouseCode || !form.baseUrl) {
-    ElMessage.warning('请填写 WMS 名称、所属仓库和接口地址')
+    ElMessage.warning('请填写WMS名称、所属仓和接口地址')
     return
   }
   if (form.appCode && !form.apiKey) {
-    ElMessage.warning('配置应用编码后，请同时填写 API Key / Cookie（访问Token）')
+    ElMessage.warning('配置应用编码后，请同时填写 API Key / Cookie（访问令牌）')
     return
   }
 
@@ -1646,7 +1661,7 @@ async function saveWmsConfig() {
     resetWmsForm()
     ElMessage.success('WMS 配置已保存')
   } catch (error) {
-    ElMessage.error(error.message || '保存 WMS 配置失败')
+    ElMessage.error(error.message || '保存WMS配置失败')
   }
 }
 async function activateFeishu(id, warehouseCode) {
@@ -1659,6 +1674,16 @@ async function activateFeishu(id, warehouseCode) {
   }
 }
 
+async function activateArrivalFeishu(id) {
+  try {
+    await activateArrivalFeishuConfig(id, 'wuhan')
+    await loadSyncConfigData()
+    ElMessage.success('回货/到货飞书配置已设为生效')
+  } catch (error) {
+    ElMessage.error(error.message || '切换回货/到货飞书配置失败')
+  }
+}
+
 async function activateWms(id, warehouseCode) {
   try {
     await activateWmsConfig(id, warehouseCode)
@@ -1666,7 +1691,7 @@ async function activateWms(id, warehouseCode) {
     refreshActiveConfigIdsForCurrentWarehouse()
     ElMessage.success('WMS 同步目标已切换')
   } catch (error) {
-    ElMessage.error(error.message || '切换 WMS 配置失败')
+    ElMessage.error(error.message || '切换WMS配置失败')
   }
 }
 
@@ -1864,3 +1889,5 @@ onMounted(() => {
   padding-top: 8px;
 }
 </style>
+
+

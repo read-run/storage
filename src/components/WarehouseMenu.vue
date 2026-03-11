@@ -25,26 +25,24 @@
         <el-icon><PieChart /></el-icon>
         <span>库容汇总</span>
       </el-menu-item>
+      <el-menu-item
+        v-if="showSyncConfigEntry && !viewOnly"
+        index="sync-config-management"
+        class="sync-config-menu-item"
+      >
+        <el-icon><Setting /></el-icon>
+        <span>同步配置管理</span>
+      </el-menu-item>
     </el-menu>
 
-    <template v-if="!viewOnly">
-      <el-divider />
-
-      <div class="sync-config-section">
-        <el-button type="info" plain style="width: 100%" @click="emit('open-sync-config')">
-          同步配置管理
-        </el-button>
-      </div>
-    </template>
-
-    <div v-else class="view-only-tip">
+    <div v-if="viewOnly" class="view-only-tip">
       查看版：仅展示页面数据，已禁用同步和配置管理。
     </div>
   </div>
 </template>
 
 <script setup>
-import { OfficeBuilding, PieChart } from '@element-plus/icons-vue'
+import { OfficeBuilding, PieChart, Setting } from '@element-plus/icons-vue'
 
 const props = defineProps({
   warehouses: {
@@ -66,12 +64,15 @@ const props = defineProps({
   showSummaryEntry: {
     type: Boolean,
     default: true
+  },
+  showSyncConfigEntry: {
+    type: Boolean,
+    default: true
   }
 })
 
 const emit = defineEmits([
-  'select-warehouse',
-  'open-sync-config'
+  'select-warehouse'
 ])
 
 const handleWarehouseSelect = (index) => {
@@ -120,10 +121,6 @@ const handleWarehouseSelect = (index) => {
   margin-top: 6px;
 }
 
-.sync-config-section {
-  padding: 12px 16px;
-}
-
 .view-only-tip {
   margin: 12px 16px 18px;
   padding: 10px 12px;
@@ -134,7 +131,8 @@ const handleWarehouseSelect = (index) => {
   line-height: 1.6;
 }
 
-.el-divider {
-  margin: 0;
+.sync-config-menu-item {
+  border-top: 1px dashed #ebeef5;
+  margin-top: 6px;
 }
 </style>
